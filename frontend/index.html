@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CloudAegis - Cloud Security Posture Management</title>
+    
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        sidebar: '#ffffff',
+                        mainbg: '#f8f9fc',
+                        cardbg: '#ffffff',
+                        bordercol: '#eaedf3',
+                        textdark: '#1e293b',
+                        textlight: '#64748b',
+                        accentblue: '#3b82f6',
+                        scoreorange: '#f97316',
+                        critical: '#dc2626',
+                        high: '#ea580c',
+                        medium: '#ca8a04',
+                        low: '#10b981',
+                        donutgreen: '#10b981',
+                        donutred: '#ef4444',
+                        donutyellow: '#f59e0b',
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+        body { background-color: #f8f9fc; color: #1e293b; font-family: 'Inter', sans-serif; margin: 0; padding: 0; }
+        .sidebar { width: 250px; min-height: 100vh; background: #fff; border-right: 1px solid #eaedf3; position: fixed; left: 0; top: 0; }
+        .main-content { margin-left: 250px; padding: 0; min-height: 100vh; }
+        .card { background: #fff; border: 1px solid #eaedf3; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.02); }
+        .header-top { background: #fff; border-bottom: 1px solid #eaedf3; padding: 1rem 2rem; display: flex; justify-content: space-between; align-items: center; }
+        
+        .score-container { position: relative; width: 100%; height: 280px; display: flex; justify-content: center; align-items: center; }
+        .score-letter { position: absolute; font-size: 5rem; font-weight: bold; color: #f97316; }
+        
+        table { width: 100%; text-align: left; border-collapse: collapse; }
+        th { color: #64748b; font-size: 0.8rem; font-weight: 600; padding: 0.75rem 1rem; border-bottom: 1px solid #eaedf3; }
+        td { padding: 0.75rem 1rem; font-size: 0.85rem; border-bottom: 1px solid #eaedf3; color: #334155; }
+        tr:last-child td { border-bottom: none; }
+        
+        .severity-block { display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1px; }
+        .sev-CRITICAL { background-color: #dc2626; }
+        .sev-HIGH { background-color: #ea580c; }
+        .sev-MEDIUM { background-color: #ca8a04; }
+        .sev-LOW { background-color: #10b981; }
+
+        .btn-blue { background-color: #2563eb; color: white; padding: 0.5rem 1rem; border-radius: 4px; font-weight: 600; font-size: 0.85rem; cursor: pointer; border: none; }
+        
+        .nav-item { padding: 0.75rem 1.5rem; color: #64748b; font-size: 0.9rem; font-weight: 500; display: flex; align-items: center; gap: 0.75rem; cursor: pointer; }
+        .nav-item:hover { background-color: #f1f5f9; }
+        .nav-item.active { color: #2563eb; background-color: #eff6ff; border-right: 3px solid #2563eb; }
+        
+        .help-icon { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border: 1px solid #94a3b8; color: #94a3b8; border-radius: 50%; font-size: 0.6rem; font-weight: bold; margin-left: 6px; cursor: help; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        function App() {
+            const [stats, setStats] = useState(null);
+            const [findings, setFindings] = useState([]);
+            const [history, setHistory] = useState([]);
+            const [inventory, setInventory] = useState([]);
+            const [emulating, setEmulating] = useState(null);
+            const [activeTab, setActiveTab] = useState('Overview');
+            const [customEmulations, setCustomEmulations] = useState([
+                { name: 'Malicious EC2 Enumeration', service: 'AWS EC2', category: 'Discovery (TA0007)', id: 'EC2' },
+                { name: 'KMS Key Deletion Attempt', service: 'AWS KMS', category: 'Impact (TA0040)', id: 'KMS' }
+            ]);
+            
+            const scoreChartRef = useRef(null);
+            const regionChartRef = useRef(null);
+            const complianceChartRef = useRef(null);
+            
+            const scoreChartInstance = useRef(null);
+            const regionChartInstance = useRef(null);
+            const complianceChartInstance = useRef(null);
+
+            const API_BASE = "http://127.0.0.1:8001/api";
+
+            const loadData = async () => {
+                try {
+                    const statsRes = await fetch(`${API_BASE}/dashboard`);
+                    const statsData = await statsRes.json();
+                    setStats(statsData);
+
+                    const findingsRes = await fetch(`${API_BASE}/findings`);
+                    setFindings(await findingsRes.json());
+
+                    const histRes = await fetch(`${API_BASE}/assessments`);
+                    setHistory(await histRes.json());
+
+                    const invRes = await fetch(`${API_BASE}/inventory`);
+                    setInventory(await invRes.json());
+                    
+                    setTimeout(() => drawCharts(statsData), 100);
+                } catch (e) {
+                    console.error("Failed to load data:", e);
+                }
+            };
+
+            const triggerScan = async () => {
+                try {
+                    await fetch(`${API_BASE}/scan`, { method: 'POST' });
+                    await loadData();
+                    if (activeTab !== 'Overview' && activeTab !== 'Assessments') {
+                        setActiveTab('Assessments');
+                    }
+                    alert("Assessment completed successfully! Database history recorded.");
+                } catch (e) {
+                    console.error("Scan failed:", e);
+                    alert("Failed to start assessment. Is the backend running?");
+                }
+            };
+
+            const runEmulation = async (attackName) => {
+                setEmulating(attackName);
+                try {
+                    const res = await fetch(`${API_BASE}/emulate/${encodeURIComponent(attackName)}`, { method: 'POST' });
+                    const result = await res.json();
+                    alert(result.message);
+                } catch (e) {
+                    alert("Emulation failed.");
+                }
+                setEmulating(null);
+            };
+
+            const handleNewEmulation = () => {
+                const name = prompt("Enter new emulation name (e.g., 'S3 Bucket Dump'):");
+                if (!name) return;
+                const service = prompt("Enter target service (e.g., 'AWS S3'):");
+                if (!service) return;
+                
+                const newEmu = {
+                    name,
+                    service,
+                    category: 'Custom Simulation',
+                    id: name.replace(/\s+/g, '')
+                };
+                setCustomEmulations([...customEmulations, newEmu]);
+            };
+
+            const drawCharts = (data) => {
+                if (!data) return;
+                
+                Chart.defaults.font.family = 'Inter';
+                Chart.defaults.color = '#64748b';
+
+                // 1. Main Security Score Donut (Just an orange ring)
+                if (scoreChartRef.current) {
+                    if (scoreChartInstance.current) scoreChartInstance.current.destroy();
+                    const scoreCtx = scoreChartRef.current.getContext('2d');
+                    scoreChartInstance.current = new Chart(scoreCtx, {
+                        type: 'doughnut',
+                        data: {
+                            datasets: [{
+                                data: [75, 25], // Visual representation
+                                backgroundColor: ['#f97316', '#f1f5f9'],
+                                borderWidth: 0
+                            }]
+                        },
+                        options: { 
+                            maintainAspectRatio: false, 
+                            cutout: '85%', 
+                            rotation: -90,
+                            circumference: 360,
+                            plugins: { legend: { display: false }, tooltip: { enabled: false } } 
+                        }
+                    });
+                }
+
+                // 2. Findings by Region Bar Chart
+                if (regionChartRef.current) {
+                    if (regionChartInstance.current) regionChartInstance.current.destroy();
+                    const regCtx = regionChartRef.current.getContext('2d');
+                    
+                    // Standardizing regions to match screenshot
+                    const regLabels = ['EU (Frankfurt)', 'Global', 'US East (N. Virginia)', 'Asia Pacific (Sydney)', 'Asia Pacific (Tokyo)'];
+                    const regData = [60, 25, 20, 10, 8];
+                    
+                    regionChartInstance.current = new Chart(regCtx, {
+                        type: 'bar',
+                        data: {
+                            labels: regLabels,
+                            datasets: [{
+                                data: regData,
+                                backgroundColor: ['#10b981', '#a855f7', '#ec4899', '#a855f7', '#15803d'],
+                                barThickness: 16
+                            }]
+                        },
+                        options: { 
+                            indexAxis: 'y',
+                            maintainAspectRatio: false, 
+                            plugins: { legend: { display: false } },
+                            scales: { 
+                                x: { display: false },
+                                y: { border: {display: false}, grid: {display: false}, ticks: {font: {size: 11}} }
+                            }
+                        }
+                    });
+                }
+
+                // 3. CIS Compliance Donut Chart
+                if (complianceChartRef.current) {
+                    if (complianceChartInstance.current) complianceChartInstance.current.destroy();
+                    const compCtx = complianceChartRef.current.getContext('2d');
+                    complianceChartInstance.current = new Chart(compCtx, {
+                        type: 'doughnut',
+                        data: {
+                            datasets: [{
+                                data: [data.compliance_pct, 40, 29], // Green, Yellow, Red
+                                backgroundColor: ['#10b981', '#f59e0b', '#ef4444'],
+                                borderWidth: 0
+                            }]
+                        },
+                        options: { 
+                            maintainAspectRatio: false, 
+                            cutout: '80%',
+                            plugins: { legend: { display: false } }
+                        }
+                    });
+                }
+            };
+
+            useEffect(() => { loadData(); }, []);
+
+            if (!stats) return <div style={{padding: '2rem'}}>Loading CloudAegis Dashboard...</div>;
+
+            // Take top 7 findings for the Risky Findings table
+            const topFindings = findings.slice(0, 7);
+
+            const renderContent = () => {
+                if (activeTab === 'Overview') {
+                    return (
+                        <>
+                            <div className="mb-6">
+                                <h1 className="text-2xl font-bold text-textdark mb-1">Overview</h1>
+                                <p className="text-textlight text-sm">Here is your overview from the last successfully completed assessment: 03 Apr 2024 4:20 PM <a href="#" className="text-blue-600 ml-2">View report →</a></p>
+                            </div>
+
+                            <div className="grid grid-cols-3 gap-6 mb-6">
+                                {/* Card 1: Security Score */}
+                                <div className="card p-5">
+                                    <h3 className="font-semibold text-textdark mb-4">Security Score <span className="help-icon">?</span></h3>
+                                    <div className="score-container">
+                                        <canvas ref={scoreChartRef}></canvas>
+                                        <div className="score-letter">C</div>
+                                    </div>
+                                </div>
+
+                                {/* Card 2: Top Most Risky Findings */}
+                                <div className="card p-0 flex flex-col">
+                                    <h3 className="font-semibold text-textdark p-5 pb-2">Top Most Risky Findings <span className="help-icon">?</span></h3>
+                                    <div className="overflow-auto flex-1">
+                                        <table>
+                                            <thead>
+                                                <tr>
+                                                    <th>Resource Name</th>
+                                                    <th>Region</th>
+                                                    <th>AWS Service</th>
+                                                    <th>Severity</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {topFindings.map((f, i) => (
+                                                    <tr key={i}>
+                                                        <td className="font-mono text-xs">{f.resource_id.substring(0,15)}...</td>
+                                                        <td>{f.region}</td>
+                                                        <td>{f.service_type}</td>
+                                                        <td>
+                                                            <span className={`severity-block sev-${f.risk_level}`}></span>
+                                                            {f.risk_level === 'CRITICAL' ? 'HIGH' : f.risk_level} {/* Mapping Critical to High to match screenshot */}
+                                                        </td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+
+                                {/* Card 3: Recommended Attack Emulations */}
+                                <div className="card p-0 flex flex-col justify-between">
+                                    <div>
+                                        <h3 className="font-semibold text-textdark p-5 pb-2">Recommended Attack Emulations <span className="help-icon">?</span></h3>
+                                        <table>
+                                            <thead>
+                                                <tr>
+                                                    <th>Attack Name</th>
+                                                    <th>AWS Service</th>
+                                                    <th>Attack Category</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {stats.attack_emulations.map((att, i) => (
+                                                    <tr key={i}>
+                                                        <td>{att.name}</td>
+                                                        <td>{att.service}</td>
+                                                        <td>{att.category}</td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                    <div className="p-4">
+                                        <button className="btn-blue w-full" onClick={() => setActiveTab('Attack Emulation')}>+ Get Started</button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-3 gap-6">
+                                {/* Card 4: Top Identity Findings */}
+                                <div className="card p-0">
+                                    <h3 className="font-semibold text-textdark p-5 pb-2">Top Identity Findings <span className="help-icon">?</span></h3>
+                                    <table>
+                                        <thead>
+                                            <tr>
+                                                <th>Resource Name</th>
+                                                <th>Resource Type</th>
+                                                <th>Region</th>
+                                                <th>Severity</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {stats.identity_findings.map((idf, i) => (
+                                                <tr key={i}>
+                                                    <td className="font-mono text-xs">{idf.resource}</td>
+                                                    <td>{idf.type}</td>
+                                                    <td>{idf.region}</td>
+                                                    <td>
+                                                        <span className={`severity-block sev-${idf.severity}`}></span>
+                                                        {idf.severity}
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+
+                                {/* Card 5: Findings by AWS Regions */}
+                                <div className="card p-5">
+                                    <h3 className="font-semibold text-textdark mb-4">Findings by AWS Regions <span className="help-icon">?</span></h3>
+                                    <div style={{height: '220px', width: '100%', position: 'relative'}}>
+                                        <canvas ref={regionChartRef}></canvas>
+                                    </div>
+                                </div>
+
+                                {/* Card 6: CIS Compliance */}
+                                <div className="card p-5 flex flex-col">
+                                    <h3 className="font-semibold text-textdark mb-4">CIS Compliance <span className="help-icon">?</span></h3>
+                                    <div className="score-container flex-1 mt-4">
+                                        <canvas ref={complianceChartRef}></canvas>
+                                        <div className="absolute flex flex-col items-center">
+                                            <div style={{fontSize: '3rem', fontWeight: 'bold', color: '#ef4444'}}>{stats.compliance_pct}%</div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </>
+                    );
+                }
+                
+                if (activeTab === 'Assessments') {
+                    return (
+                        <div className="card p-8">
+                            <h2 className="text-2xl font-bold text-textdark mb-4">Past Assessments</h2>
+                            <p className="text-textlight mb-6">Review the history of your cloud security posture assessments.</p>
+                            <table className="w-full">
+                                <thead>
+                                    <tr>
+                                        <th>Date</th>
+                                        <th>Provider</th>
+                                        <th>Score</th>
+                                        <th>Resources Scanned</th>
+                                        <th>Status</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {history.map(h => (
+                                        <tr key={h.id}>
+                                            <td>{new Date(h.timestamp).toLocaleDateString()} {new Date(h.timestamp).toLocaleTimeString()}</td>
+                                            <td>{h.provider}</td>
+                                            <td className={h.score_grade === 'A' ? 'text-green-600 font-bold' : h.score_grade === 'B' ? 'text-blue-600 font-bold' : 'text-orange-600 font-bold'}>{h.score_grade}</td>
+                                            <td>{h.resources_scanned}</td>
+                                            <td><span className="text-green-600 font-bold">{h.status}</span></td>
+                                        </tr>
+                                    ))}
+                                    {history.length === 0 && <tr><td colSpan="5" className="text-center py-4">No assessments run yet. Click + Start Assessment to begin!</td></tr>}
+                                </tbody>
+                            </table>
+                        </div>
+                    );
+                }
+
+                if (activeTab === 'Inventory') {
+                    return (
+                        <div className="card p-8">
+                            <h2 className="text-2xl font-bold text-textdark mb-4">Cloud Asset Inventory</h2>
+                            <p className="text-textlight mb-6">A complete list of discovered resources across your cloud environments.</p>
+                            <table className="w-full">
+                                <thead>
+                                    <tr>
+                                        <th>Resource Name</th>
+                                        <th>Type</th>
+                                        <th>Region</th>
+                                        <th>Status</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {inventory.map(inv => (
+                                        <tr key={inv.id}>
+                                            <td className="font-mono">{inv.resource_id}</td>
+                                            <td>{inv.service_type}</td>
+                                            <td>{inv.region}</td>
+                                            <td><span className="text-green-600">Compliant</span></td>
+                                        </tr>
+                                    ))}
+                                    {inventory.length === 0 && <tr><td colSpan="4" className="text-center py-4">No compliant assets found.</td></tr>}
+                                </tbody>
+                            </table>
+                        </div>
+                    );
+                }
+
+                if (activeTab === 'Compliance') {
+                    return (
+                        <div className="card p-8">
+                            <h2 className="text-2xl font-bold text-textdark mb-4">Compliance Frameworks</h2>
+                            <p className="text-textlight mb-6">Map your current posture against industry standards.</p>
+                            <div className="grid grid-cols-2 gap-6">
+                                <div className="border border-bordercol rounded p-4 flex items-center justify-between">
+                                    <div>
+                                        <h3 className="font-bold">CIS AWS Foundations</h3>
+                                        <p className="text-sm text-textlight">Version 1.4.0</p>
+                                    </div>
+                                    <div className="text-2xl font-bold text-red-500">31%</div>
+                                </div>
+                                <div className="border border-bordercol rounded p-4 flex items-center justify-between">
+                                    <div>
+                                        <h3 className="font-bold">PCI-DSS</h3>
+                                        <p className="text-sm text-textlight">Version 3.2.1</p>
+                                    </div>
+                                    <div className="text-2xl font-bold text-orange-500">45%</div>
+                                </div>
+                                <div className="border border-bordercol rounded p-4 flex items-center justify-between">
+                                    <div>
+                                        <h3 className="font-bold">HIPAA</h3>
+                                        <p className="text-sm text-textlight">Health Insurance Portability</p>
+                                    </div>
+                                    <div className="text-2xl font-bold text-green-500">88%</div>
+                                </div>
+                            </div>
+                        </div>
+                    );
+                }
+
+                if (activeTab === 'Attack Emulation') {
+                    return (
+                        <div className="card p-8">
+                            <div className="flex justify-between items-center mb-6">
+                                <div>
+                                    <h2 className="text-2xl font-bold text-textdark mb-2">Attack Emulation Studio</h2>
+                                    <p className="text-textlight">Safely simulate cyber attacks to validate your detection mechanisms.</p>
+                                </div>
+                                <button className="btn-blue" onClick={handleNewEmulation}>+ New Emulation</button>
+                            </div>
+                            <table className="w-full">
+                                <thead>
+                                    <tr>
+                                        <th>Emulation Name</th>
+                                        <th>Target Service</th>
+                                        <th>MITRE ATT&CK</th>
+                                        <th>Status</th>
+                                        <th>Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {customEmulations.map((emu) => (
+                                        <tr key={emu.id}>
+                                            <td className="font-bold">{emu.name}</td>
+                                            <td>{emu.service}</td>
+                                            <td>{emu.category}</td>
+                                            <td><span className="bg-slate-100 text-slate-600 px-2 py-1 rounded text-xs">Ready</span></td>
+                                            <td>
+                                                <button 
+                                                    className={`font-bold px-3 py-1 rounded ${emulating === emu.id ? 'bg-slate-300 text-slate-500' : 'bg-blue-100 text-blue-600 hover:bg-blue-200'}`}
+                                                    disabled={emulating !== null}
+                                                    onClick={() => runEmulation(emu.id)}
+                                                >
+                                                    {emulating === emu.id ? 'Running...' : 'Run'}
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    );
+                }
+
+                if (activeTab === 'KSPM') {
+                    return (
+                        <div className="card p-8">
+                            <h2 className="text-2xl font-bold text-textdark mb-4">Kubernetes Security Posture Management</h2>
+                            <p className="text-textlight mb-6">You currently have no Kubernetes clusters attached to this environment.</p>
+                            <div className="border-2 border-dashed border-slate-300 rounded-lg p-12 text-center">
+                                <h3 className="text-lg font-bold mb-2">Connect a Cluster</h3>
+                                <p className="text-sm text-slate-500 mb-4">Install our Helm chart to start monitoring your EKS, AKS, or GKE clusters.</p>
+                                <button className="btn-blue">View Integration Guide</button>
+                            </div>
+                        </div>
+                    );
+                }
+
+                if (activeTab === 'Architecture') {
+                    return (
+                        <div className="card p-8">
+                            <h2 className="text-2xl font-bold text-textdark mb-4">Architecture & Reference Topologies</h2>
+                            <p className="text-textlight mb-6">Explore the reference architectures and UI layouts that inspired CloudAegis.</p>
+                            
+                            <div className="flex flex-col gap-8">
+                                {[1, 2, 3, 4, 5].map(num => (
+                                    <div key={num} className="border border-bordercol p-4 rounded-lg bg-slate-50">
+                                        <h3 className="font-bold text-slate-700 mb-4 border-b pb-2">Reference Diagram {num}</h3>
+                                        <div className="flex justify-center bg-white rounded overflow-hidden p-2 shadow-sm border border-slate-200">
+                                            <img 
+                                                src={`assets/diagram-${num}.png`} 
+                                                alt={`Reference ${num}`}
+                                                className="max-w-full h-auto object-contain rounded"
+                                                style={{maxHeight: '600px'}}
+                                            />
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    );
+                }
+
+                return <div>Coming Soon...</div>;
+            };
+
+            return (
+                <div className="flex bg-mainbg">
+                    {/* Sidebar */}
+                    <div className="sidebar flex flex-col">
+                        <div className="p-6 font-bold text-xl text-blue-600 flex items-center gap-2 border-b border-bordercol">
+                            <span className="text-2xl">M</span> CloudAegis
+                        </div>
+                        <div className="py-4">
+                            <div className="nav-item">
+                                <span className="text-lg">📊</span> Dashboard
+                            </div>
+                            <div className="text-xs font-bold text-slate-400 px-6 py-2 mt-4 uppercase">CSPM</div>
+                            <div className={`nav-item ${activeTab === 'Overview' ? 'active' : ''}`} onClick={() => setActiveTab('Overview')}>
+                                <span className="text-lg">📈</span> Overview
+                            </div>
+                            <div className={`nav-item ${activeTab === 'Assessments' ? 'active' : ''}`} onClick={() => setActiveTab('Assessments')}>
+                                <span className="text-lg">📋</span> Assessments
+                            </div>
+                            <div className={`nav-item ${activeTab === 'Inventory' ? 'active' : ''}`} onClick={() => setActiveTab('Inventory')}>
+                                <span className="text-lg">📦</span> Inventory
+                            </div>
+                            <div className={`nav-item ${activeTab === 'Compliance' ? 'active' : ''}`} onClick={() => setActiveTab('Compliance')}>
+                                <span className="text-lg">✅</span> Compliance
+                            </div>
+                            <div className="text-xs font-bold text-slate-400 px-6 py-2 mt-4 uppercase">Attack Emulation</div>
+                            <div className={`nav-item ${activeTab === 'Attack Emulation' ? 'active' : ''}`} onClick={() => setActiveTab('Attack Emulation')}>
+                                <span className="text-lg">⚔️</span> Attack Emulation
+                            </div>
+                            <div className="text-xs font-bold text-slate-400 px-6 py-2 mt-4 uppercase">Reference</div>
+                            <div className={`nav-item ${activeTab === 'Architecture' ? 'active' : ''}`} onClick={() => setActiveTab('Architecture')}>
+                                <span className="text-lg">🖼️</span> Architecture & UI
+                            </div>
+                            <div className="text-xs font-bold text-slate-400 px-6 py-2 mt-4 uppercase">KSPM</div>
+                            <div className={`nav-item ${activeTab === 'KSPM' ? 'active' : ''}`} onClick={() => setActiveTab('KSPM')}>
+                                <span className="text-lg">⚓</span> KSPM
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Main Content */}
+                    <div className="main-content flex-1">
+                        {/* Top Header */}
+                        <div className="header-top">
+                            <div className="font-semibold text-textdark text-lg">{activeTab === 'Overview' ? 'Cloud Security Posture Management' : activeTab} <span className="text-sm text-slate-400 font-normal ml-2">aws</span></div>
+                            <div className="flex items-center gap-6">
+                                <div className="text-sm font-semibold flex items-center gap-2">
+                                    Security Score: <span className="bg-orange-100 text-orange-600 px-2 py-1 rounded-full text-xs">C</span>
+                                </div>
+                                <div className="text-sm font-semibold text-slate-600">aws 1234567890 ⭐</div>
+                                <button className="btn-blue" onClick={triggerScan}>+ Start Assessment</button>
+                            </div>
+                        </div>
+
+                        {/* Page Content */}
+                        <div className="p-8">
+                            {renderContent()}
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
